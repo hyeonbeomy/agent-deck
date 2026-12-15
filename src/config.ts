@@ -24,6 +24,9 @@ export const REGISTRY_POLL_MS = 1000;
  */
 export const HIDDEN_ENTRYPOINTS: readonly string[] = ["claude-desktop"];
 
+/** How often scripts/agent-watch.ps1 looks for codex.exe / agy.exe terminal sessions. */
+export const AGENT_WATCH_MS = 2000;
+
 /** How often the CPU/RAM key samples and redraws. */
 export const SYSMON_SAMPLE_MS = 1000;
 
@@ -49,5 +52,9 @@ export const LABELS = {
 	appRunning: "RUNNING",
 	appOff: "OFF",
 	claudeHere: "CLAUDE HERE",
-	wslHint: "WSL · TERMINAL"
+	wslHint: "WSL · TERMINAL",
+	codexHere: "CODEX HERE",
+	agyHere: "AGY HERE",
+	wslHere: "WSL HERE",
+	terminalHint: "TERMINAL"
 } as const;

@@ -1,5 +1,6 @@
 import { LABELS } from "./config";
 import { frameAt, mascotSvg, poseFor } from "./mascot";
+import type { HereAgent } from "./agent-here";
 import type { Session } from "./sessions";
 import type { SysSample } from "./sysmon";
 import { formatGb } from "./sysmon";
@@ -7,10 +8,11 @@ import { formatGb } from "./sysmon";
 const SIZE = 144;
 const FONT = "Segoe UI, Malgun Gothic, Apple SD Gothic Neo, Helvetica, Arial, sans-serif";
 
-/** Mascot tint per agent; Claude keeps the default orange. */
-const MASCOT_TINT: Record<Session["source"], { body?: string }> = {
+/** Mascot tint per agent; Claude keeps the default orange, Codex is lavender, agy is cyan. */
+export const MASCOT_TINT: Record<Session["source"], { body?: string }> = {
 	claude: {},
-	codex: { body: "#a5b4fc" }
+	codex: { body: "#a5b4fc" },
+	agy: { body: "#67e8f9" }
 };
 
 interface Palette {
@@ -198,14 +200,38 @@ export function renderClaudeApp(running: boolean): string {
 	return toDataUri(frame("#111827", body));
 }
 
-/** Claude Here key: a folder with a prompt, "start claude in the focused folder". */
-export function renderClaudeHere(): string {
+/** Folder colours (tab, back, front) of the "<agent> Here" keys, matching each agent's mascot. */
+const HERE_FOLDER: Record<"claude" | HereAgent | "wsl", [string, string, string]> = {
+	claude: ["#d97706", "#f59e0b", "#fbbf24"],
+	codex: ["#6366f1", "#818cf8", "#a5b4fc"],
+	agy: ["#0891b2", "#22d3ee", "#67e8f9"],
+	wsl: ["#15803d", "#22c55e", "#86efac"]
+};
+
+/** A folder with a prompt: "start <agent> in the focused folder". */
+function hereKey(folder: [string, string, string], title: string, hint: string): string {
+	const [tab, back, front] = folder;
 	const body =
-		`<rect x="30" y="34" width="36" height="16" rx="5" fill="#d97706"/>` +
-		`<rect x="30" y="42" width="84" height="52" rx="6" fill="#f59e0b"/>` +
-		`<rect x="30" y="50" width="84" height="44" rx="6" fill="#fbbf24"/>` +
+		`<rect x="30" y="34" width="36" height="16" rx="5" fill="${tab}"/>` +
+		`<rect x="30" y="42" width="84" height="52" rx="6" fill="${back}"/>` +
+		`<rect x="30" y="50" width="84" height="44" rx="6" fill="${front}"/>` +
 		line(">_", 82, 24, "#111827", 800) +
-		line(LABELS.claudeHere, 116, 13, "#e5e7eb", 700) +
-		line(LABELS.wslHint, 133, 11, "#9ca3af", 500);
+		line(title, 116, 13, "#e5e7eb", 700) +
+		line(hint, 133, 11, "#9ca3af", 500);
 	return toDataUri(frame("#111827", body));
+}
+
+/** Claude Here key: claude in WSL. */
+export function renderClaudeHere(): string {
+	return hereKey(HERE_FOLDER.claude, LABELS.claudeHere, LABELS.wslHint);
+}
+
+/** Codex Here / agy Here key: the agent in WSL. */
+export function renderAgentHere(agent: HereAgent): string {
+	return hereKey(HERE_FOLDER[agent], agent === "codex" ? LABELS.codexHere : LABELS.agyHere, LABELS.wslHint);
+}
+
+/** WSL Here key: a plain WSL shell. */
+export function renderWslHere(): string {
+	return hereKey(HERE_FOLDER.wsl, LABELS.wslHere, LABELS.terminalHint);
 }

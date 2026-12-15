@@ -3,11 +3,21 @@
 #
 # Settings (environment variables):
 #   AGENT_DECK_PORT       port of the Stream Deck plugin on Windows (default 39217)
-#   AGENT_DECK_TRANSPORT  auto | linux | win   (default auto)
+#   AGENT_DECK_TRANSPORT  auto | linux | win | file   (default auto)
 #                         linux = WSL's own curl to 127.0.0.1 (works with WSL "mirrored" networking)
 #                         win   = Windows curl.exe through WSL interop (works with the default NAT networking)
-#                         auto  = try linux first, then win
+#                         file  = only leave the event in AGENT_DECK_INBOX (agents in a snap sandbox,
+#                                 which can neither run curl.exe nor reach Windows' 127.0.0.1)
+#                         auto  = try linux first, then win, then the inbox
+#   AGENT_DECK_INBOX      Linux path of the plugin's inbox folder on Windows
+#                         (%USERPROFILE%\.claude\agent-deck\inbox); install.sh writes it to agent-deck.env
 #   AGENT_DECK_LABEL      name to show on the key instead of the project folder name
+
+# Defaults written by install.sh (lines like ': "${AGENT_DECK_INBOX:=/mnt/c/...}"'); variables
+# already set in the environment win.
+_agent_deck_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=/dev/null
+[ -r "$_agent_deck_here/agent-deck.env" ] && . "$_agent_deck_here/agent-deck.env"
 
 AGENT_DECK_PORT="${AGENT_DECK_PORT:-39217}"
 AGENT_DECK_TRANSPORT="${AGENT_DECK_TRANSPORT:-auto}"
@@ -58,9 +68,23 @@ agent_deck_win_curl() {
 	fi
 }
 
-# POST a JSON body to the plugin. Usage: agent_deck_post /claude "$body"
+# Leave a JSON body in the plugin's inbox folder; the plugin picks it up within a moment.
+# Usage: agent_deck_drop /agy "$body"
+agent_deck_drop() {
+	local dir="${AGENT_DECK_INBOX:-}" name
+	[ -n "$dir" ] && [ -d "$dir" ] || return 1
+	name="${1#/}-$(agent_deck_now_ms)-$$-${RANDOM:-0}"
+	printf '%s' "$2" >"$dir/$name.tmp" && mv -f "$dir/$name.tmp" "$dir/$name.json"
+}
+
+# POST a JSON body to the plugin, or leave it in the inbox when that fails.
+# Usage: agent_deck_post /claude "$body"
 agent_deck_post() {
 	local url="http://127.0.0.1:${AGENT_DECK_PORT}$1" body=$2 exe
+	if [ "$AGENT_DECK_TRANSPORT" = file ]; then
+		agent_deck_drop "$1" "$body"
+		return
+	fi
 	if [ "$AGENT_DECK_TRANSPORT" != win ] && command -v curl >/dev/null 2>&1; then
 		printf '%s' "$body" | curl -s -o /dev/null --connect-timeout 1 -m 3 -X POST \
 			-H "Content-Type: application/json" --data-binary @- "$url" && return 0
@@ -72,6 +96,33 @@ agent_deck_post() {
 				-H "Content-Type: application/json" --data-binary @- "$url" && return 0
 		fi
 	fi
+	agent_deck_drop "$1" "$body"
+}
+
+# Parent process id of a process. Usage: agent_deck_parent_of 1234
+agent_deck_parent_of() {
+	local s
+	s=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+	s=${s##*) } # drop "pid (comm) "; what is left starts with: state ppid ...
+	# shellcheck disable=SC2086
+	set -- $s
+	printf '%s' "$2"
+}
+
+# True when the nearest codex process above this hook is Codex's shared background server
+# ("codex app-server"): it runs the sessions of every Codex terminal, so its environment
+# (AGENT_DECK_TAB) is that of whichever terminal started it, not of this session's.
+agent_deck_codex_daemon() {
+	local pid=$PPID i
+	for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+		[ -r "/proc/$pid/comm" ] || return 1
+		if [ "$(cat "/proc/$pid/comm")" = codex ]; then
+			tr '\0' ' ' <"/proc/$pid/cmdline" | grep -q -- ' app-server'
+			return
+		fi
+		pid=$(agent_deck_parent_of "$pid") || return 1
+		[ "${pid:-0}" -gt 1 ] || return 1
+	done
 	return 1
 }
 

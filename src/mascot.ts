@@ -147,10 +147,10 @@ function body(c: PixelCanvas, dx: number, dy: number, eyes: Eyes, color: string)
 	}
 }
 
-/** Little feet under the body (not drawn while typing: the keyboard hides them). */
-function feet(c: PixelCanvas, dy: number): void {
-	c.rect(11, BODY.y + BODY.h + dy, 3, 1, COLOR.shade);
-	c.rect(22, BODY.y + BODY.h + dy, 3, 1, COLOR.shade);
+/** Little feet under the body (not drawn while typing: the keyboard hides them), in the limb colour. */
+function feet(c: PixelCanvas, dy: number, color: string): void {
+	c.rect(11, BODY.y + BODY.h + dy, 3, 1, color);
+	c.rect(22, BODY.y + BODY.h + dy, 3, 1, color);
 }
 
 /** Arms are 2-cell wide blocks beside the body; y is the top cell. */
@@ -191,7 +191,7 @@ function paint(pose: Pose, frame: number, bodyColor: string, armColor: string): 
 		}
 		case "sleeping": {
 			body(c, 0, 2, "closed", bodyColor);
-			feet(c, 2);
+			feet(c, 2, armColor);
 			arm(c, "left", 12, 2, armColor);
 			arm(c, "right", 12, 2, armColor);
 			const zs = { z: COLOR.z };
@@ -203,7 +203,7 @@ function paint(pose: Pose, frame: number, bodyColor: string, armColor: string): 
 		case "done": {
 			const bob = f === 1 ? 1 : 0;
 			body(c, 0, bob, "happy", bodyColor);
-			feet(c, bob);
+			feet(c, bob, armColor);
 			arm(c, "left", 1 + bob, 6, armColor);
 			arm(c, "right", 1 + bob, 6, armColor);
 			c.blit(CHECK, 30, 1, { c: COLOR.check });
@@ -214,7 +214,7 @@ function paint(pose: Pose, frame: number, bodyColor: string, armColor: string): 
 		case "attention":
 		case "question": {
 			body(c, 0, 0, "open", bodyColor);
-			feet(c, 0);
+			feet(c, 0, armColor);
 			arm(c, "left", 9, 3, armColor);
 			arm(c, "right", f === 0 ? 1 : 3, 6, armColor); // waving
 			bubble(c, 30, f, 6, 7);
@@ -229,7 +229,7 @@ function paint(pose: Pose, frame: number, bodyColor: string, armColor: string): 
 		case "error": {
 			const shake = f === 0 ? -1 : 1;
 			body(c, shake, 0, "x", bodyColor);
-			feet(c, 0);
+			feet(c, 0, armColor);
 			arm(c, "left", 9, 3, armColor, shake);
 			arm(c, "right", 9, 3, armColor, shake);
 			break;

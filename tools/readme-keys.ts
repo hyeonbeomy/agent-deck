@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { renderClaudeApp, renderClaudeHere, renderSlot, renderSysMonitor, renderWaiting } from "../src/render";
+import { renderAgentHere, renderClaudeApp, renderClaudeHere, renderSlot, renderSysMonitor, renderWaiting, renderWslHere } from "../src/render";
 import type { Session } from "../src/sessions";
 
 const outDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "docs", "images", "keys");
@@ -68,7 +68,12 @@ const images: Record<string, string> = {
 	"system-monitor": renderSysMonitor({ cpu: 23, ram: 41, usedBytes: 13.1 * GB, totalBytes: 32 * GB, history: cpuHistory }, 36),
 	"claude-app-running": renderClaudeApp(true),
 	"claude-app-off": renderClaudeApp(false),
-	"claude-here": renderClaudeHere()
+	"claude-here": renderClaudeHere(),
+	"codex-here": renderAgentHere("codex"),
+	"agy-here": renderAgentHere("agy"),
+	"wsl-here": renderWslHere(),
+	"session-codex-working": renderSlot(session({ key: "codex:demo", source: "codex", label: "api-server", detail: "shell", state: "working" }), now, 1),
+	"session-agy-done": renderSlot(session({ key: "agy:demo", source: "agy", label: "site", state: "done" }), now, 0)
 };
 
 fs.mkdirSync(outDir, { recursive: true });

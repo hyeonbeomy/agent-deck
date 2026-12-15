@@ -101,3 +101,28 @@ test("GET /health and /state still answer", async () => {
 	const state = (await (await fetch(`${base}/state`)).json()) as { key: string }[];
 	assert.equal(state.length, 2);
 });
+
+test("POST /agy and POST /codex (hook payloads) add sessions once answered", async () => {
+	const agy = await fetch(`${base}/agy`, {
+		method: "POST",
+		body: JSON.stringify({ hookEventName: "SessionStart", conversationId: "g1", cwd: "C:/work/site", deck: { ts: 1 } })
+	});
+	assert.equal(agy.status, 204);
+	const codex = await fetch(`${base}/codex`, {
+		method: "POST",
+		body: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "x1", cwd: "C:/work/api", deck: { ts: 1 } })
+	});
+	assert.equal(codex.status, 204);
+	const state = (await (await fetch(`${base}/state`)).json()) as { key: string; state: string }[];
+	assert.equal(state.find((s) => s.key === "agy:g1")?.state, "ready");
+	assert.equal(state.find((s) => s.key === "codex:x1")?.state, "working");
+});
+
+test("POST /agy from a web page is refused", async () => {
+	const res = await fetch(`${base}/agy`, {
+		method: "POST",
+		headers: { Origin: "https://example.com" },
+		body: JSON.stringify({ hookEventName: "SessionStart", conversationId: "evil", deck: { ts: 1 } })
+	});
+	assert.equal(res.status, 403);
+});

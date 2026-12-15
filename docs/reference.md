@@ -2,7 +2,7 @@
 
 **English** | [한국어](reference.ko.md) · back to the [README](../README.md)
 
-Details that did not fit the README: what each key does exactly, how windows are found, hooks, Codex, debugging, how the plugin works, troubleshooting and the source layout.
+Details that did not fit the README: what each key does exactly, how windows are found, hooks, Codex and agy, debugging, how the plugin works, troubleshooting and the source layout.
 
 ## Keys in detail
 
@@ -40,6 +40,19 @@ CPU load (bar plus a graph of the last 36 seconds) and RAM use (bar plus used / 
 - **Settings** (labels are in Korean): default folder (기본 폴더), WSL distribution (WSL 배포판, empty = default), terminal profile for the window's looks (터미널 프로필), open a tab in the last used window instead of a new window (탭으로 열기), keep the shell open after claude exits (셸 유지).
 - The new session appears on an Agent Session key within a second or two, also while Claude is still showing its "trust this folder?" prompt.
 
+### Codex Here / agy Here
+
+- The same script as Claude Here (`claude-here.ps1 -Agent codex|agy`): same folder choice (① to ⑤ above), same automatic mounting, a new Windows Terminal window running WSL. `codex` / `agy` must be installed inside WSL.
+- **Command**: `wt.exe -w new new-tab --title "codex: <folder>" wsl.exe --cd <linux path> -- env AGENT_DECK_AGENT=codex AGENT_DECK_TAB=<id> bash -lic "codex <extra arguments>"`. The two variables tag the terminal: the process watcher finds that `wsl.exe` by them and gives the session a key at once (its process id is the `wsl.exe`, so pressing the key finds the tab and the key goes when the tab's session ends), and the agent's WSL hooks send `AGENT_DECK_TAB` back so their events land on that key.
+- **Settings** (labels are in Korean): default folder (기본 폴더), WSL distribution (WSL 배포판), extra arguments (추가 인자, e.g. `--model <name>`; no `;`), terminal profile (터미널 프로필), open as a tab (탭으로 열기), keep the shell open (셸 유지; the key then stays until the shell closes).
+- The key is lavender for Codex and cyan for agy.
+
+### WSL Here
+
+- The same script again (`claude-here.ps1 -Agent shell`), same folder choice and mounting, but nothing is started: `wt.exe -w new new-tab --title "wsl: <folder>" wsl.exe --cd <linux path>` opens the distribution's default login shell in the folder. It has no tag, so it gets no session key.
+- **Settings** (labels are in Korean): default folder (기본 폴더), WSL distribution (WSL 배포판), terminal profile (터미널 프로필), open as a tab (탭으로 열기).
+- The key is green.
+
 ## How the window is found
 
 Pressing a session key looks for the window in this order:
@@ -47,7 +60,7 @@ Pressing a session key looks for the window in this order:
 1. A window or Windows Terminal tab whose title carries the `[cc:xxxxxxxx]` token the hook writes (with the hook installed; the most exact).
 2. The title of the console the session's process is attached to. Claude Code sets it to something like `◐ conversation summary`, so the terminal window or Windows Terminal tab with the same title is found and that tab is selected. This also works for terminals started from Explorer or the Start menu, and for a Windows Terminal with several windows.
 3. The first program in the session's parent process chain that owns a window (Windows Terminal, conhost, VS Code, ...). Shell and system processes such as explorer.exe are skipped. This finds the window but cannot pick a tab.
-4. A terminal window with the project name in its title (best effort, for Codex).
+4. A terminal window with the project name in its title (best effort, for sessions without a process id: Codex in WSL).
 
 When no window is found, or Windows refuses the switch, a ⚠ flashes on the key.
 
@@ -79,20 +92,46 @@ bash install.sh
 - With WSL2's default (NAT) networking, WSL cannot reach `127.0.0.1` on Windows, so the hook calls the Windows `curl.exe` through interop. With mirrored networking it posts with WSL's own curl. Both are tried automatically.
 - Remove: `bash install.sh --uninstall`
 
-## Codex
+## Codex and agy
 
-Codex only notifies when a turn ends (`notify`), so the key is only accurate for **DONE** and never shows "working". Its mascot is drawn in light purple. Pressing the key looks for a terminal window with the project name in its title.
+Codex and agy (Antigravity CLI) sessions get keys of their own, with a lavender (Codex) or cyan (agy) mascot. A key appears when the session's terminal starts and goes when it ends; what the session is doing comes from the agent's hooks.
 
-- Windows native: `%USERPROFILE%\.codex\config.toml` (`node hooks\windows\install.mjs` prints the exact line)
-  ```toml
-  notify = ["C:/Program Files/nodejs/node.exe", "C:/Users/<user>/.claude/agent-deck/codex-notify.mjs"]
-  ```
-- WSL: `~/.codex/config.toml`
-  ```toml
-  notify = ["/home/<user>/.claude/agent-deck/codex-notify.sh"]
-  ```
+### In WSL (Codex Here / agy Here)
 
-Codex accepts only one `notify` line, so replace an existing one.
+- **Key**: from the tagged `wsl.exe` (see [Codex Here / agy Here](#codex-here--agy-here)). An agent started by hand in a WSL shell has no tag: its key appears with its first hook event, pressing it looks for a window with the project name in its title, and it is dropped after 12 hours without events (Codex also removes it on `SessionEnd`).
+- **Hooks**, inside WSL:
+
+```bash
+bash hooks/wsl/install.sh --agents codex,agy        # or --agents all (with Claude)
+bash hooks/wsl/install.sh --uninstall --agents codex,agy
+```
+
+- Copies `codex-hook.sh` / `agy-hook.sh` to `~/.claude/agent-deck/` and registers them in `~/.codex/hooks.json` (or `$CODEX_HOME`) and agy's `~/.gemini/config/hooks.json`. Other hooks are kept, a backup is written first, and running it again does not create duplicates. Codex asks once, at its next start, to review the new hooks.
+- The hooks post to the plugin like the Claude WSL hook (WSL's curl with mirrored networking, else Windows `curl.exe` through interop), in the background. When that fails they leave the event as a file in the plugin's **inbox**, `%USERPROFILE%\.claude\agent-deck\inbox`, which the plugin reads at once (`src/inbox.ts`; files older than 10 minutes are discarded).
+- **agy from a snap** (`snap install antigravity-cli`): the snap has a home of its own (`~/snap/antigravity-cli/common`) and can neither run Windows programs nor reach Windows' `127.0.0.1`. The installer finds that home, puts agy's hooks and a copy of the scripts there, and sets them to the inbox only. Sign in to agy inside WSL once (it starts at a sign-in screen).
+- **Codex's background server** exists in WSL as well; its hooks then carry the first terminal's `AGENT_DECK_TAB`, so the hook reports `daemon` (it walks `/proc` up to the nearest `codex` and looks for `app-server`), and the session is matched to a WSL terminal by folder, as on Windows.
+
+### On Windows
+
+- **Process watcher (no setup)**: `scripts/agent-watch.ps1` runs for as long as the plugin does and looks for `codex.exe` / `agy.exe` (and tagged `wsl.exe`) every 2 seconds. A terminal session gets a key as soon as it starts, named after the folder it was started in, and loses it when the process exits. Left out: the Codex desktop app and VS Code extension (`codex app-server` …), `codex exec`, `agy -p`, `agy acp`, processes without a console, and worker processes of an agent. Without hooks the key stays asleep, but pressing it still finds the window through the process id.
+- **Hooks**:
+
+```powershell
+node hooks\windows\install.mjs --agents codex,agy        # or --agents all (with Claude)
+node hooks\windows\install.mjs --uninstall --agents codex,agy
+```
+
+- Writes `codex-hook.mjs` / `agy-hook.mjs` and small `.cmd` wrappers to `%USERPROFILE%\.claude\agent-deck\`, and registers them in `%USERPROFILE%\.codex\hooks.json` (or `%CODEX_HOME%`) and `%USERPROFILE%\.gemini\config\hooks.json`. Other hooks are kept, a backup is written first, and running it again does not create duplicates. `config.toml` and its `notify` line are not touched.
+- **Which key**: a hook sends the id of the process that ran it; on a session's first event the plugin walks up from there to the `codex.exe` / `agy.exe` process (`scripts/agent-pid.ps1`, about a second, once per session), so the hook events land on the key the watcher made. Hooks of the desktop app or of headless runs get no key. Subagents report to their parent session's key.
+- **Codex's background server**: Codex terminals run their conversations, and so their hooks, in one shared background server (`codex app-server --listen`, started by the first `codex` and left running after it). Its process chain says nothing about the terminal, so such a session is matched to the Codex terminal started in the same folder; with two terminals in one folder, in the order they started. A session with no Codex terminal gets no key. Codex started with `--cd <other folder>` is matched only while it is the one terminal without a session yet.
+
+### Both
+
+- **Codex** runs new hooks only after you review them: at the next start it says that hooks need review (or open `/hooks`); trust the Agent Deck entries once.
+- Events used: Codex `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`; agy `SessionStart`, `PreInvocation`, `PreToolUse`, `Stop`. Codex shows `APPROVE?` for approvals and `QUESTION` for `request_user_input`; agy has no approval event, so a pending approval shows as working. agy reports API errors (`ERROR`) and cancelled turns (back to asleep). agy sends nothing before the first prompt.
+- The `PreToolUse` hook (tool names) is only registered for agy 1.5.30 or later: older versions read the hook's empty answer as "deny".
+- agy waits for each hook (on Windows about 0.15 s a run; the WSL hook answers at once).
+- **Older setups**: the Codex `notify` program from before still works but only reports finished turns (`DONE`): `notify = ["/home/<user>/.claude/agent-deck/codex-notify.sh"]` in WSL's `~/.codex/config.toml`. Codex accepts only one `notify` line, which other tools (such as the Codex desktop app's computer use) may already need; the hooks above replace it.
 
 ## Checking and debugging
 
@@ -103,10 +142,11 @@ npm run simulate -- end   # remove the fake session
 
 - `http://127.0.0.1:39217/state`: the sessions the plugin knows, as JSON. A session with a `pid` was found through the session registry.
 - Reproduce a jump: `curl -X POST http://127.0.0.1:39217/focus -d "{\"pid\":1234}"` (or `{"key":"claude:..."}`, `{"label":"project"}`). It takes the same path as a key press and returns `ok`, the script's exit code `code` (0 focused, 1 not found, 2 switch refused) and the duration `ms`.
-- Reproduce Claude App / Claude Here: `curl -X POST http://127.0.0.1:39217/press -d "{\"action\":\"claudeapp\"}"`, `curl -X POST http://127.0.0.1:39217/press -d "{\"action\":\"claudehere\",\"settings\":{\"defaultFolder\":\"C:/work\"}}"`. For Claude Here, `detail` holds the chosen folder, why it was chosen (`source`), the WSL path, and whether something was mounted.
-- To try a script by hand, add `-DryRun`: nothing is started and only the chosen folder and the command are printed: `powershell -File com.hbyi.agentdeck.sdPlugin\scripts\claude-here.ps1 -DryRun`
+- Reproduce Claude App / Claude Here: `curl -X POST http://127.0.0.1:39217/press -d "{\"action\":\"claudeapp\"}"`, `curl -X POST http://127.0.0.1:39217/press -d "{\"action\":\"claudehere\",\"settings\":{\"defaultFolder\":\"C:/work\"}}"`. For Claude Here, `detail` holds the chosen folder, why it was chosen (`source`), the WSL path, and whether something was mounted. Codex Here / agy Here / WSL Here: `"action":"codexhere"` / `"agyhere"` / `"wslhere"`.
+- Which agent process a hook belongs to: `powershell -File com.hbyi.agentdeck.sdPlugin\scripts\agent-pid.ps1 -ProcessId <pid> -Agent codex` prints `pid=…`, `hidden=<reason> pid=…` or `none`. The watcher alone: `powershell -File com.hbyi.agentdeck.sdPlugin\scripts\agent-watch.ps1` prints a JSON line per agent process that starts or exits.
+- To try a script by hand, add `-DryRun`: nothing is started and only the chosen folder and the command are printed: `powershell -File com.hbyi.agentdeck.sdPlugin\scripts\claude-here.ps1 -DryRun`, `… claude-here.ps1 -Agent agy -DryRun`, `… claude-here.ps1 -Agent shell -DryRun`
 - POSTs sent by a web page (requests with an `Origin` header) are refused with 403. Hooks and curl are not affected.
-- Plugin log: `com.hbyi.agentdeck.sdPlugin/logs/`. Jumps are logged as `focused ...` / `could not focus ...`, Claude Here as `claude started: folder=...`.
+- Plugin log: `com.hbyi.agentdeck.sdPlugin/logs/`. Jumps are logged as `focused ...` / `could not focus ...`, Claude Here as `claude started: folder=...`, Codex / agy processes as `agy started: pid ... in ...`, and hook sessions as `... runs in pid N` or `... gets no key (reason)`.
 
 ## How it works
 
@@ -120,11 +160,17 @@ There are two ways the plugin learns about sessions, and both feed the same sess
                                                                                       │
 [WSL] claude ──hook──> agent-deck-hook.sh ──curl.exe(interop)──>                      │
                                                                                       │
+codex.exe / agy.exe ──── agent-watch.ps1 (process start / exit, every 2 s) ──────────>│
+wsl.exe (Codex Here / agy Here, tagged AGENT_DECK_TAB) ── same watcher ──────────────>│
+[WSL] codex / agy ──hooks──> codex-hook.sh / agy-hook.sh ──curl.exe, or inbox file──>  │
+                    └─ hooks ──> codex-hook.mjs / agy-hook.mjs ──POST /codex, /agy──>  │
+                                   (first event: agent-pid.ps1 finds the process)     │
                        key press → focus-window.ps1 → window/tab titled [cc:session] → window/tab with the pid's console title → window in the pid's parent chain
 ```
 
 - **Session registry (works without a hook)**: Claude Code 2.1.119 and later writes every running session to `~/.claude/sessions/<pid>.json` (`status`: `busy` / `idle` / `waiting`). The plugin reads that folder once a second and ignores entries whose process is gone. Only sessions started in a terminal (`entrypoint: cli`) get a key. The Claude Code processes the Claude desktop app runs internally (`entrypoint: claude-desktop`) stay alive in the background after you close the session on screen, so they are left out. Change `HIDDEN_ENTRYPOINTS` in `src/config.ts` to adjust this.
 - **Hook**: adds tool names, the approval / question distinction and the error state, and writes the token into the terminal title. When a hook event is newer than the registry entry, the hook's state wins.
+- **Codex / agy**: the process watcher plays the registry's part (a key per running process), the hooks the hook's part. See [Codex and agy](#codex-and-agy).
 - The mascot uses no image files: `src/mascot.ts` composes it cell by cell and emits SVG. A key image is only sent to the device when it changes.
 
 ## Troubleshooting
@@ -142,7 +188,12 @@ There are two ways the plugin learns about sessions, and both feed the same sess
 | ⚠ on Claude App | The Claude desktop app is not installed, or no window appeared within 10 seconds of starting it. See `could not bring up the Claude app` in the log. |
 | Port conflict | If the plugin log says "already in use", change the port in `src/config.ts` and set the hooks' `AGENT_DECK_PORT` to the same value. |
 | A session you never opened shows on a key | Up to 0.2.1, the Claude Code processes the Claude desktop app keeps in the background were picked up as sessions. They are now left out. If one still shows, look up its `pid` at `http://127.0.0.1:39217/state`, read the `entrypoint` value in `~/.claude/sessions/<pid>.json`, and add it to `HIDDEN_ENTRYPOINTS`. |
-| A finished session stays on its key | Sessions found through the registry are removed as soon as their process is gone. Sessions known only through a hook (WSL, Codex) are dropped after 12 hours without events, and restarting the plugin clears them too. |
+| A finished session stays on its key | Sessions found through the registry or the process watcher are removed as soon as their process is gone. Sessions known only through a hook (WSL) are dropped after 12 hours without events, and restarting the plugin clears them too. |
+| A Codex / agy session gets no key | Check the log for `watching for codex / agy processes` and `... started: pid`. Only terminal sessions count: the Codex desktop app, `codex exec` and `agy -p` are left out on purpose. If the watcher keeps restarting (`agent watcher exited`), run `scripts\agent-watch.ps1` by hand to see the error. |
+| A Codex / agy key stays asleep while it works | The hooks are not running. Codex: trust them once (`/hooks`, or the review prompt at start). agy: check `%USERPROFILE%\.gemini\config\hooks.json` has the `agent-deck` entry and that `node` is the path the installer wrote. Look for `/codex` or `/agy` lines in the log. |
+| An agy key shows working while agy asks for approval | agy has no hook for approvals, so this cannot be told apart yet. |
+| Codex Here / agy Here opens a terminal that closes at once, or says `command not found` / `node: not found` | The agent is not installed inside WSL. `codex` must be the Linux one: `bash -lic 'command -v codex'` should not print a `/mnt/c/...` path (that is the Windows npm shim, which needs a Windows node). Install it in WSL (`sudo apt install nodejs npm`, `sudo npm i -g @openai/codex`); agy: install it in WSL and sign in once. Keep the shell open (셸 유지) to read the error. |
+| A WSL Codex / agy key stays asleep | Run `bash hooks/wsl/install.sh --agents codex,agy` inside WSL and restart the agent; trust the hooks in Codex. Check the log for `(WSL) ->` lines. For a snap agy, look whether files appear in `%USERPROFILE%\.claude\agent-deck\inbox` while it works. |
 | The plugin does not load | Check the Stream Deck app version (7.0 or later) and that `%ProgramFiles%\Elgato\StreamDeck\node\` contains `node20.exe`. The manifest's `Nodejs.Version` is `"20"`. If `npx streamdeck restart` has no effect, quit the Stream Deck app and start it again. |
 
 ## Installing without Developer Mode
@@ -170,7 +221,11 @@ src/
   plugin.ts            entry point: starts the server and the registry watcher, registers the actions
   sessions.ts          hook events + registry -> session state (drops out-of-order events, merge rules)
   registry.ts          reads ~/.claude/sessions/*.json, checks that the pid is alive, polls
-  server.ts            127.0.0.1:39217, POST /claude, POST /codex, POST /focus and /press (debug), GET /state
+  server.ts            127.0.0.1:39217, POST /claude, /codex, /agy, POST /focus and /press (debug), GET /state
+  agent-watch.ts       keeps agent-watch.ps1 running: Codex / agy processes -> keys
+  hook-router.ts       Codex / agy hook -> agent process (agent-pid.ts, agent-pid.ps1) -> session store
+  agent-here.ts        Codex Here / agy Here / WSL Here settings -> claude-here.ps1 arguments, launch
+  inbox.ts             reads hook events WSL agents left as files (%USERPROFILE%\.claude\agent-deck\inbox)
   deck.ts              key <-> session assignment, drawing, key presses, 500 ms animation tick
   render.ts            key images (SVG) for every key
   mascot.ts            pixel mascot scenes (frames per state) -> SVG rects
@@ -179,17 +234,23 @@ src/
   focus.ts             finds a session's window (Windows)
   claude-app.ts        detects whether the Claude desktop app runs, brings it to the front
   claude-here.ts       Claude Here settings -> script arguments, launch
-  actions/             Agent Session, Next Waiting, System Monitor, Claude App, Claude Here
+  actions/             Agent Session, Next Waiting, System Monitor, Claude App, Claude Here, Codex Here, agy Here, WSL Here
 com.hbyi.agentdeck.sdPlugin/
   manifest.json
   scripts/agent-deck-win.ps1 shared: window lookup and focus (C#), console title, window under the cursor, Windows Terminal tab selection
   scripts/focus-window.ps1   finds the window/tab by title token, console title, parent chain or project name and brings it forward
   scripts/claude-app.ps1     focuses the Claude desktop app window, starts the app if needed
-  scripts/claude-here.ps1    picks the Explorer folder -> mounts it in WSL if needed -> starts claude with wt/wsl
+  scripts/explorer-folder.ps1 shared: the focused Explorer folder (tabs, selection, cursor, desktop, default)
+  scripts/claude-here.ps1    picks the Explorer folder -> mounts it in WSL if needed -> starts claude / codex / agy / a shell with wt/wsl
+  scripts/agent-proc.ps1     shared: which codex.exe / agy.exe processes are terminal sessions
+  scripts/agent-watch.ps1    reports codex / agy processes (and tagged wsl.exe) starting and exiting (JSON lines)
+  scripts/agent-pid.ps1      hook's parent process -> its codex.exe / agy.exe process
   ui/session-slot.html       property inspector of the Agent Session key (pinned project)
   ui/claude-here.html        property inspector of the Claude Here key (default folder, distribution, profile, open as tab, keep shell)
-hooks/windows/         native Windows Claude Code hook, Codex notify, installer
-hooks/wsl/             WSL Claude Code hook, Codex notify, installer
+  ui/agent-here.html         property inspector of Codex Here / agy Here (default folder, distribution, extra arguments, profile, open as tab, keep shell)
+  ui/wsl-here.html           property inspector of WSL Here (default folder, distribution, profile, open as tab)
+hooks/windows/         native Windows Claude Code hook, Codex / agy hooks, Codex notify, installer (--agents)
+hooks/wsl/             WSL Claude Code / Codex / agy hooks, Codex notify, installer (--agents)
 tests/                 node:test unit tests (npm test)
 tools/simulate.mjs     fake sessions for checking the keys
 docs/                  this reference, the README photo, design notes

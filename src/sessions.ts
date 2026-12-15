@@ -3,7 +3,9 @@ import { EventEmitter } from "node:events";
 import { DONE_TO_SLEEP_MS, STALE_AFTER_MS } from "./config";
 import type { RegistryEntry } from "./registry";
 
-export type Source = "claude" | "codex";
+export type Source = "claude" | "codex" | "agy";
+/** Agents whose sessions come only from their hooks (no registry): Codex and agy (Antigravity CLI). */
+export type HookSource = Exclude<Source, "claude">;
 export type State = "ready" | "working" | "attention" | "done" | "error";
 /** permission = tool approval, question = AskUserQuestion, input = registry only says "waiting". */
 export type AttentionKind = "permission" | "question" | "input";
@@ -18,8 +20,13 @@ export interface Session {
 	/** Unique marker the hook writes into the terminal title, used to find the window. */
 	token?: string;
 	cwd?: string;
-	/** Process id of the agent (from the session registry); used to find its terminal window. */
+	/**
+	 * Process id of the agent (from the session registry or the process watcher); used to find its
+	 * terminal window. For an agent in WSL: the Windows wsl.exe that hosts its terminal.
+	 */
 	pid?: number;
+	/** The agent runs in WSL (its cwd is a Linux path). */
+	wsl?: boolean;
 	state: State;
 	attentionKind?: AttentionKind;
 	/** Extra info: tool name, error type, ... */
@@ -36,18 +43,44 @@ export interface Session {
 	registryStatusAt?: number;
 }
 
-/** Extra fields the hook scripts add next to Claude Code's own payload. */
+/** Extra fields the hook scripts add next to the agent's own payload. */
 interface DeckMeta {
 	token?: string;
 	label?: string;
 	ts?: number;
+	/** Parent process id of the hook script; the plugin walks up from it to the agent process. */
+	ppid?: number;
+	/** WSL hooks: the distribution the agent runs in. */
+	wsl?: string;
+	/** WSL hooks: AGENT_DECK_TAB, the id Codex Here / agy Here gave the terminal. */
+	tab?: string;
+	/** WSL Codex hook: run by Codex's shared background server (tab is then not this session's). */
+	daemon?: boolean;
 }
 
 type Json = Record<string, unknown>;
 
-const QUESTION_TOOLS = new Set(["AskUserQuestion"]);
+/** What the plugin learned about the process behind a hook session (see agent-pid.ts). */
+export interface Adoption {
+	/** The agent process (codex.exe / agy.exe) that runs the session. */
+	pid?: number;
+	/** Set when the session must not get a key: hosted by a desktop app, headless, ... */
+	hidden?: string;
+	/**
+	 * Codex's shared background server ran the hook. It hosts the sessions of every Codex terminal,
+	 * so the terminal is found by the session's folder instead (adoptByFolder).
+	 */
+	daemon?: boolean;
+}
+
+const QUESTION_TOOLS = new Set(["AskUserQuestion", "request_user_input"]);
 const QUESTION_NOTIFICATIONS = new Set(["elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"]);
 const TOMBSTONE_MS = 10 * 60 * 1000;
+
+/** A key the process watcher made for a running terminal (its lifetime is the process's). */
+function isTerminal(s: Session): boolean {
+	return s.pid !== undefined && s.id === `pid-${s.pid}`;
+}
 
 export function baseName(p: string | undefined): string {
 	if (!p) return "";
@@ -59,6 +92,36 @@ function str(v: unknown): string | undefined {
 	return typeof v === "string" && v.length > 0 ? v : undefined;
 }
 
+function metaOf(payload: Json): DeckMeta {
+	return (typeof payload.deck === "object" && payload.deck !== null ? payload.deck : {}) as DeckMeta;
+}
+
+/** Session id of a Codex hook or notify payload, or of an agy hook payload. */
+export function hookSessionId(source: HookSource, payload: Json): string | undefined {
+	// Subagents (swarm workers, run_workflow agents) report under the conversation that started them.
+	if (source === "agy") return str(payload.rootConversationId) ?? str(payload.conversationId);
+	return str(payload.session_id) ?? str(payload["thread-id"]) ?? str(payload.thread_id);
+}
+
+/** Two Windows folder paths name the same folder (case, separators, trailing slash, \\?\ prefix). */
+export function sameFolder(a: string | undefined, b: string | undefined): boolean {
+	const norm = (p: string) =>
+		p
+			.replace(/^\\\\\?\\/, "")
+			.replace(/\//g, "\\")
+			.replace(/\\+$/, "")
+			.toLowerCase();
+	return !!a && !!b && norm(a) === norm(b);
+}
+
+/** Working directory a Codex / agy payload reports: its cwd, else (agy) its first workspace. */
+export function hookCwd(payload: Json): string | undefined {
+	const cwd = str(payload.cwd);
+	if (cwd) return cwd;
+	const ws = Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [];
+	return str(ws[0]);
+}
+
 interface UpsertInfo {
 	label?: string;
 	/** Used only when the session is new; never overrides a label the hook chose. */
@@ -66,6 +129,7 @@ interface UpsertInfo {
 	token?: string;
 	cwd?: string;
 	pid?: number;
+	wsl?: boolean;
 	startedAt?: number;
 }
 
@@ -76,6 +140,12 @@ interface UpsertInfo {
 export class SessionStore extends EventEmitter {
 	readonly #sessions = new Map<string, Session>();
 	readonly #ended = new Map<string, number>();
+	/** Hook sessions that never get a key (desktop-app hosted, headless), with when they were last heard. */
+	readonly #hidden = new Map<string, number>();
+	/** Session key -> key of the session already shown for the same agent process (/new, /resume, subagents). */
+	readonly #alias = new Map<string, string>();
+	/** Terminal id (AGENT_DECK_TAB) -> key of the terminal's session, for agents in WSL. */
+	readonly #tabs = new Map<string, string>();
 
 	constructor(private readonly now: () => number = Date.now) {
 		super();
@@ -118,6 +188,8 @@ export class SessionStore extends EventEmitter {
 		const now = this.now();
 		let changed = false;
 		for (const [key, s] of this.#sessions) {
+			// A watched terminal lasts as long as its process, however quiet it is.
+			if (isTerminal(s)) continue;
 			if (now - s.lastEventAt > STALE_AFTER_MS) {
 				this.#sessions.delete(key);
 				changed = true;
@@ -126,7 +198,132 @@ export class SessionStore extends EventEmitter {
 		for (const [key, t] of this.#ended) {
 			if (now - t > TOMBSTONE_MS) this.#ended.delete(key);
 		}
+		for (const [key, t] of this.#hidden) {
+			if (now - t > STALE_AFTER_MS) this.#hidden.delete(key);
+		}
+		for (const [key, target] of this.#alias) {
+			if (!this.#sessions.has(target) && !this.#ended.has(target)) this.#alias.delete(key);
+		}
+		for (const [tab, key] of this.#tabs) {
+			if (!this.#sessions.has(key)) this.#tabs.delete(tab);
+		}
 		if (changed) this.emit("change");
+	}
+
+	/** Store key a hook session's events go to: its own, or the session it was folded into. */
+	sessionKey(source: HookSource, id: string): string {
+		const own = `${source}:${id}`;
+		return this.#alias.get(own) ?? own;
+	}
+
+	/**
+	 * True for a hook session seen for the first time: the plugin should look up its agent process
+	 * (adopt) before applying the event, so it gets a pid, or is hidden, from its very first key.
+	 */
+	needsAdoption(source: HookSource, id: string): boolean {
+		const key = this.sessionKey(source, id);
+		return !this.#sessions.has(key) && !this.#ended.has(key) && !this.#hidden.has(key);
+	}
+
+	/**
+	 * Record what the plugin found out about a new hook session's process. Hidden sessions never get
+	 * a key. A session whose agent process already has a key (a new conversation in the same
+	 * terminal, a subagent) is folded into that key, so one terminal is always one key.
+	 */
+	adopt(source: HookSource, id: string, a: Adoption): void {
+		const key = `${source}:${id}`;
+		if (a.hidden) {
+			this.#hidden.set(key, this.now());
+			return;
+		}
+		if (a.pid === undefined) return;
+		const owner = this.list().find((s) => s.source === source && s.pid === a.pid && s.key !== key);
+		if (owner) {
+			this.#alias.set(key, owner.key);
+			return;
+		}
+		this.#upsert(key, source, id, { pid: a.pid });
+	}
+
+	/**
+	 * Fold a hook session run by Codex's background server into the key of the Codex terminal it
+	 * belongs to, found by folder: a terminal in the session's folder that no session claimed yet
+	 * (the oldest first: sessions start in the order their terminals do), else the newest terminal
+	 * in that folder (a new conversation there, /new or /resume), else the only unclaimed terminal
+	 * (codex started with --cd). False when no terminal fits (yet: the watcher may not have seen a
+	 * terminal that just started).
+	 */
+	adoptByFolder(source: HookSource, id: string, cwd: string | undefined, wsl = false): boolean {
+		const key = `${source}:${id}`;
+		const terminals = this.list().filter((s) => s.source === source && isTerminal(s) && !!s.wsl === wsl);
+		const claimed = new Set(this.#alias.values());
+		const unclaimed = terminals.filter((s) => !claimed.has(s.key));
+		const here = cwd ? terminals.filter((s) => sameFolder(s.cwd, cwd)) : [];
+		const target =
+			here.find((s) => !claimed.has(s.key)) ?? here[here.length - 1] ?? (unclaimed.length === 1 ? unclaimed[0] : undefined);
+		if (!target) return false;
+		this.#alias.set(key, target.key);
+		return true;
+	}
+
+	/**
+	 * A Codex / agy terminal process appeared (agent-watch.ps1): give it a key right away, before
+	 * any hook event. Hook sessions of the same process are folded into this key on adoption.
+	 */
+	processStarted(source: HookSource, pid: number, cwd?: string, opts: { tab?: string; wsl?: boolean } = {}): void {
+		if (this.list().some((s) => s.source === source && s.pid === pid)) return;
+		const id = `pid-${pid}`;
+		const key = `${source}:${id}`;
+		// A process is new by definition, even if an earlier one had the same pid.
+		this.#ended.delete(key);
+		this.#upsert(key, source, id, { labelIfNew: baseName(cwd) || source, cwd, pid, wsl: opts.wsl });
+		if (opts.tab) this.#tabs.set(opts.tab, key);
+		this.emit("change");
+	}
+
+	/**
+	 * Fold a hook session from WSL into the key of the terminal Codex Here / agy Here started for it
+	 * (the hook sends the terminal's AGENT_DECK_TAB). False when the watcher has not reported that
+	 * terminal (yet).
+	 */
+	adoptByTab(source: HookSource, id: string, tab: string): boolean {
+		const target = this.#sessions.get(this.#tabs.get(tab) ?? "");
+		if (!target || target.source !== source) return false;
+		this.#alias.set(`${source}:${id}`, target.key);
+		return true;
+	}
+
+	/** A Codex / agy terminal process exited: its key goes. */
+	processExited(pid: number): void {
+		const now = this.now();
+		let changed = false;
+		for (const [key, s] of this.#sessions) {
+			if (s.source === "claude" || s.pid !== pid) continue;
+			this.#sessions.delete(key);
+			this.#ended.set(key, now);
+			changed = true;
+		}
+		if (changed) this.emit("change");
+	}
+
+	/** Hook sessions whose agent process has exited lose their key (Codex/agy may never say goodbye). */
+	pruneDead(alive: (pid: number) => boolean): void {
+		const now = this.now();
+		let changed = false;
+		for (const [key, s] of this.#sessions) {
+			if (s.source === "claude" || s.pid === undefined || alive(s.pid)) continue;
+			this.#sessions.delete(key);
+			this.#ended.set(key, now);
+			changed = true;
+		}
+		if (changed) this.emit("change");
+	}
+
+	/** Key of an event for a hidden session, refreshing its timestamp; undefined when not hidden. */
+	#hiddenKey(key: string): string | undefined {
+		if (!this.#hidden.has(key)) return undefined;
+		this.#hidden.set(key, this.now());
+		return key;
 	}
 
 	/** A finished turn nobody looked at for a long time stops asking for attention. */
@@ -209,19 +406,140 @@ export class SessionStore extends EventEmitter {
 		return true;
 	}
 
-	/** Apply one Codex `notify` payload. Returns true if anything changed. */
+	/**
+	 * Apply one Codex payload: a hook event (~/.codex/hooks.json, has hook_event_name) or a
+	 * legacy `notify` payload (only says a turn ended). Returns true if anything changed.
+	 */
 	applyCodex(payload: Json): boolean {
+		if (str(payload.hook_event_name)) return this.#applyCodexHook(payload);
+
 		const type = str(payload.type);
 		if (!type) return false;
-		const meta = (typeof payload.deck === "object" && payload.deck !== null ? payload.deck : {}) as DeckMeta;
+		const meta = metaOf(payload);
 		const cwd = str(payload.cwd);
-		const id = str(payload["thread-id"]) ?? str(payload.thread_id) ?? cwd ?? "default";
-		const key = `codex:${id}`;
+		const id = hookSessionId("codex", payload) ?? cwd ?? "default";
+		const key = this.sessionKey("codex", id);
+		if (this.#hiddenKey(key) || this.#ended.has(key)) return false;
 
 		const s = this.#upsert(key, "codex", id, { label: str(meta.label) ?? baseName(cwd), cwd });
 		if (type.includes("approval")) this.#setState(s, "attention", { kind: "permission" });
 		else if (type === "agent-turn-complete") this.#setState(s, "done");
 		else return false;
+		this.emit("change");
+		return true;
+	}
+
+	/** Codex hook events carry Claude-style fields (session_id, cwd, tool_name, ...). */
+	#applyCodexHook(payload: Json): boolean {
+		const event = str(payload.hook_event_name);
+		const id = hookSessionId("codex", payload);
+		if (!event || !id) return false;
+		const key = this.sessionKey("codex", id);
+		if (this.#hiddenKey(key)) return false;
+		if (event === "SessionEnd") {
+			// A subagent or an earlier conversation folded into this key ending is not the terminal closing.
+			if (key !== `codex:${id}`) return false;
+			this.remove(key);
+			return true;
+		}
+		if (this.#ended.has(key)) return false;
+
+		const meta = metaOf(payload);
+		const cwd = str(payload.cwd);
+		const s = this.#upsert(key, "codex", id, { label: str(meta.label) ?? baseName(cwd), cwd });
+		const ts = Number(meta.ts) || this.now();
+		if (ts < s.lastHookTs) return false;
+		s.lastHookTs = ts;
+
+		const tool = str(payload.tool_name);
+		// Subagents report their own turns; only the main agent's Stop ends the turn on the key.
+		const subagent = str(payload.agent_id) !== undefined;
+		switch (event) {
+			case "SessionStart":
+				if (!subagent) this.#setState(s, "ready");
+				break;
+			case "UserPromptSubmit":
+				this.#setState(s, "working");
+				break;
+			case "PreToolUse":
+				if (tool && QUESTION_TOOLS.has(tool)) this.#setState(s, "attention", { kind: "question", detail: tool });
+				else this.#setState(s, "working", { detail: tool });
+				break;
+			case "PermissionRequest":
+				this.#setState(s, "attention", { kind: "permission", detail: tool });
+				break;
+			case "PostToolUse":
+				this.#setState(s, "working", { detail: s.state === "working" ? s.detail : undefined });
+				break;
+			case "Stop":
+				if (!subagent) this.#setState(s, "done");
+				break;
+			case "Interrupt":
+				if (!subagent) this.#setState(s, "ready");
+				break;
+			default:
+				break;
+		}
+		this.emit("change");
+		return true;
+	}
+
+	/**
+	 * Apply one agy (Antigravity CLI) hook payload from ~/.gemini/config/hooks.json. Its keys are
+	 * camelCase: conversationId, hookEventName, toolCall.name, terminationReason, ...
+	 * agy has no approval hook, so a pending approval shows as working.
+	 */
+	applyAgy(payload: Json): boolean {
+		const event = str(payload.hookEventName);
+		const id = hookSessionId("agy", payload);
+		if (!event || !id) return false;
+		const key = this.sessionKey("agy", id);
+		if (this.#hiddenKey(key) || this.#ended.has(key)) return false;
+
+		const meta = metaOf(payload);
+		const cwd = hookCwd(payload);
+		const s = this.#upsert(key, "agy", id, { label: str(meta.label) ?? baseName(cwd), cwd });
+		const ts = Number(meta.ts) || this.now();
+		if (ts < s.lastHookTs) return false;
+		s.lastHookTs = ts;
+
+		const call = typeof payload.toolCall === "object" && payload.toolCall !== null ? (payload.toolCall as Json) : {};
+		const tool = str(call.name);
+		// A subagent's start and stop are not the conversation's; its tool calls still mean work.
+		const root = str(payload.rootConversationId);
+		const subagent = root !== undefined && root !== str(payload.conversationId);
+		if (subagent && (event === "SessionStart" || event === "Stop")) {
+			this.emit("change");
+			return true;
+		}
+		switch (event) {
+			case "SessionStart":
+				this.#setState(s, "ready");
+				break;
+			case "PreInvocation":
+				// invocationNum 0 starts a turn; later calls follow tool results within the same turn.
+				this.#setState(s, "working", { detail: payload.invocationNum === 0 || s.state !== "working" ? undefined : s.detail });
+				break;
+			case "PreToolUse":
+				if (tool && QUESTION_TOOLS.has(tool)) this.#setState(s, "attention", { kind: "question", detail: tool });
+				else this.#setState(s, "working", { detail: tool });
+				break;
+			case "PostToolUse":
+			case "PostInvocation":
+				this.#setState(s, "working", { detail: s.state === "working" ? s.detail : undefined });
+				break;
+			case "Stop": {
+				const reason = str(payload.terminationReason) ?? "";
+				if (reason === "ERROR") this.#setState(s, "error", { detail: str(payload.error)?.slice(0, 40) });
+				else if (reason === "USER_CANCELED") this.#setState(s, "ready");
+				// Paused for background subagents or tasks: the turn isn't over yet.
+				else if (payload.fullyIdle === false) this.#setState(s, "working", { detail: s.detail });
+				else this.#setState(s, "done");
+				break;
+			}
+			default:
+				break;
+		}
 		this.emit("change");
 		return true;
 	}
@@ -277,7 +595,8 @@ export class SessionStore extends EventEmitter {
 
 		const now = this.now();
 		for (const [key, s] of this.#sessions) {
-			if (s.pid !== undefined && !present.has(key)) {
+			// Codex / agy sessions have pids too, but they are not in Claude's registry.
+			if (s.source === "claude" && s.pid !== undefined && !present.has(key)) {
 				this.#sessions.delete(key);
 				this.#ended.set(key, now);
 				changed = true;
@@ -298,6 +617,7 @@ export class SessionStore extends EventEmitter {
 				token: info.token,
 				cwd: info.cwd,
 				pid: info.pid,
+				wsl: info.wsl || undefined,
 				state: "ready",
 				seen: false,
 				startedAt: info.startedAt || now,

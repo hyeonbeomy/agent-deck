@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+	<head lang="ko">
+		<title>WSL Here Settings</title>
+		<meta charset="utf-8" />
+		<script src="https://sdpi-components.dev/releases/v4/sdpi-components.js"></script>
+		<style>
+			.hint {
+				font-size: 11px;
+				line-height: 1.5;
+				opacity: 0.7;
+				padding: 4px 8px 0 8px;
+			}
+		</style>
+	</head>
+
+	<body>
+		<div class="hint">
+			키를 누르면 포커스된 탐색기 창의 폴더(하위 폴더 하나를 선택해 두었으면 그 폴더)에서 새 Windows Terminal 창 → WSL 셸을 엽니다. 아무것도 실행하지 않습니다.
+			탐색기가 아니면 마우스 아래의 탐색기 창, 바탕화면, 아래 기본 폴더 순으로 고릅니다.<br />
+			Claude Here와 같은 방식이라 NAS 공유나 네트워크 드라이브는 WSL에 자동으로 마운트합니다.
+		</div>
+		<sdpi-item label="기본 폴더">
+			<sdpi-textfield setting="defaultFolder" placeholder="예: C:\Users\me\projects (비우면 홈 폴더)"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="WSL 배포판">
+			<sdpi-textfield setting="distro" placeholder="예: Ubuntu (비우면 기본 배포판)"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="터미널 프로필">
+			<sdpi-textfield setting="profile" placeholder="예: Ubuntu (탭 모양용, 비워도 됨)"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="탭으로 열기">
+			<sdpi-checkbox setting="tab" label="새 창 대신 마지막에 쓴 Windows Terminal 창의 탭으로 열기"></sdpi-checkbox>
+		</sdpi-item>
+	</body>
+</html>

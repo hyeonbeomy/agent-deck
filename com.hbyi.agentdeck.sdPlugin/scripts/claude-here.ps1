@@ -1,5 +1,6 @@
 <#
-  Agent Deck - start Claude Code in the folder the user is looking at.
+  Agent Deck - start Claude Code (or Codex / agy, or just a shell, with -Agent) in WSL, in the
+  folder the user is looking at. Used by the Claude Here, Codex Here, agy Here and WSL Here keys.
 
   Folder, first match wins:
     1. the foreground window, if it is a File Explorer window: its current folder, or the one
@@ -26,6 +27,17 @@
   plain console window. The terminal gets a fresh logon environment, not the plugin's (see
   Start-Clean), so it looks and behaves like one opened from the Start menu.
 
+  -Agent codex / agy runs that agent instead of claude (-AgentArgs is added to its command line;
+  no ';'). The WSL command then starts with
+           env AGENT_DECK_AGENT=<agent> AGENT_DECK_TAB=<random id> bash -lic "<agent> <args>"
+  The plugin's process watcher (agent-watch.ps1) finds that wsl.exe by those words and gives the
+  session a key at once; the agent's hooks inside WSL send AGENT_DECK_TAB back with their events,
+  so they land on that key.
+
+  -Agent shell only opens WSL's default login shell in the folder, with no command:
+           wsl.exe [-d <distro>] --cd <linux path>
+  (title "wsl: <name>"; -AgentArgs, -KeepShell and -Fullscreen do not apply).
+
   -Fullscreen adds CLAUDE_CODE_NO_FLICKER=1 to that environment. The plugin passes it when the
   user's Claude settings say tui = fullscreen: Claude Code turns the fullscreen interface off by
   itself after two failed starts, and this variable is its documented override (the same as
@@ -45,79 +57,18 @@ param(
     [switch]$Tab,
     [switch]$KeepShell,
     [switch]$Fullscreen,
-    [string]$Command = "claude",
+    [ValidateSet("claude", "codex", "agy", "shell")]
+    [string]$Agent = "claude",
+    [string]$AgentArgs = "",
+    [string]$Command = "",
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 . "$PSScriptRoot\agent-deck-win.ps1"
-
-# ---------- which folder ----------
-
-function Test-Folder([string]$p) {
-    if (-not $p) { return $false }
-    if ($p.StartsWith("::")) { return $false }
-    return (Test-Path -LiteralPath $p -PathType Container)
-}
-
-# Name of the selected tab of an Explorer window (Windows 11 tabs), or "".
-function Get-ActiveTabName([IntPtr]$hwnd) {
-    try {
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-        $AE = [System.Windows.Automation.AutomationElement]
-        $root = $AE::FromHandle($hwnd)
-        $tabCond = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)
-        foreach ($t in $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)) {
-            try {
-                $sel = $t.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
-                if ($sel.Current.IsSelected) { return [string]$t.Current.Name }
-            } catch { }
-        }
-    } catch { }
-    return ""
-}
-
-# Folder shown in the Explorer window $hwnd (or its one selected sub-folder), or "".
-function Get-ExplorerFolder([IntPtr]$hwnd) {
-    $shell = New-Object -ComObject Shell.Application
-    $views = @()
-    foreach ($w in @($shell.Windows())) {
-        try {
-            if ([IntPtr]$w.HWND -ne $hwnd) { continue }
-            if ($w.FullName -notlike "*\explorer.exe") { continue }
-            $doc = $w.Document
-            $views += [pscustomobject]@{
-                Name     = [string]$w.LocationName
-                Path     = [string]$doc.Folder.Self.Path
-                Selected = @($doc.SelectedItems())
-            }
-        } catch { }
-    }
-    if ($views.Count -eq 0) { return "" }
-    $view = $views[0]
-    if ($views.Count -gt 1) {
-        $tab = Get-ActiveTabName $hwnd
-        if ($tab) {
-            $m = $views | Where-Object { $_.Name -eq $tab } | Select-Object -First 1
-            if ($m) { $view = $m }
-        }
-    }
-    if ($view.Selected.Count -eq 1) {
-        $item = $view.Selected[0]
-        if ($item.IsFolder -and (Test-Folder ([string]$item.Path))) { return [string]$item.Path }
-    }
-    if (Test-Folder $view.Path) { return $view.Path }
-    return ""
-}
-
-function Resolve-FolderFromWindow([IntPtr]$hwnd) {
-    if ($hwnd -eq [IntPtr]::Zero) { return "" }
-    $cls = [AgentDeckWin]::ClassName($hwnd)
-    if ($cls -eq "CabinetWClass") { return Get-ExplorerFolder $hwnd }
-    if ($cls -eq "Progman" -or $cls -eq "WorkerW") { return [Environment]::GetFolderPath("Desktop") }
-    return ""
-}
+# Folder choice (focused Explorer window, cursor, desktop, default, home): Resolve-TargetFolder
+. "$PSScriptRoot\explorer-folder.ps1"
 
 # ---------- WSL ----------
 
@@ -192,19 +143,9 @@ function Mount-InWsl($plan) {
 
 # ---------- main ----------
 
-$source = "focused"
-$fg = [AgentDeckWin]::Foreground()
-$folder = Resolve-FolderFromWindow $fg
-if (-not $folder) {
-    $under = [AgentDeckWin]::WindowUnderCursor()
-    if ($under -ne $fg) {
-        $folder = Resolve-FolderFromWindow $under
-        $source = "cursor"
-    }
-}
-if (-not $folder -and (Test-Folder $DefaultFolder)) { $folder = $DefaultFolder; $source = "default" }
-if (-not $folder) { $folder = $env:USERPROFILE; $source = "home" }
-if ($folder.Length -gt 3) { $folder = $folder.TrimEnd([char]92) }
+$target = Resolve-TargetFolder $DefaultFolder
+$folder = $target.Folder
+$source = $target.Source
 
 $note = ""
 $translated = Invoke-Wsl @("-e", "wslpath", "-u", $folder)
@@ -231,15 +172,33 @@ if ($translated.Code -eq 0 -and $translated.Out) {
 
 $name = Split-Path -Path $folder -Leaf
 if (-not $name) { $name = $folder }
-$title = "claude: $name"
+$title = "${Agent}: $name"
+if ($Agent -eq "shell") { $title = "wsl: $name" }
 # No semicolons: Windows Terminal treats ';' as its own command separator.
-$inner = $Command
-if ($KeepShell) { $inner = "$Command || true && exec bash -i" }
+if ($AgentArgs.Contains(";")) {
+    [Console]::Error.WriteLine("the extra arguments must not contain ';'")
+    exit 1
+}
+$run = $Command
+if (-not $run) { $run = ("$Agent " + $AgentArgs).Trim() }
+$inner = $run
+if ($KeepShell) { $inner = "$run || true && exec bash -i" }
 
-$wslArgs = @($wslBase + @("--cd", $linux, "--", "bash", "-lic", $inner)) | ForEach-Object { Quote-Arg $_ }
+$tag = @()
+if ($Agent -eq "codex" -or $Agent -eq "agy") {
+    $tabId = ([guid]::NewGuid().ToString("N")).Substring(0, 12)
+    $tag = @("env", "AGENT_DECK_AGENT=$Agent", "AGENT_DECK_TAB=$tabId")
+    $note += " tab=$tabId"
+}
+if ($Agent -eq "shell") {
+    # No command: wsl.exe starts the user's default shell as a login shell.
+    $wslArgs = @($wslBase + @("--cd", $linux)) | ForEach-Object { Quote-Arg $_ }
+} else {
+    $wslArgs = @($wslBase + @("--cd", $linux, "--") + $tag + @("bash", "-lic", $inner)) | ForEach-Object { Quote-Arg $_ }
+}
 
 $extra = @{}
-if ($Fullscreen) {
+if ($Fullscreen -and $Agent -eq "claude") {
     $extra["CLAUDE_CODE_NO_FLICKER"] = "1"
     $note += " fullscreen=forced"
 }
@@ -260,7 +219,7 @@ if ($wt) {
     Start-Clean "cmd.exe" (@("/c", "start", '""', "wsl.exe") + $wslArgs) $extra
 }
 
-# Bring the new tab forward (best effort): it carries our title until Claude Code renames it.
+# Bring the new tab forward (best effort): it carries our title until the agent renames it.
 for ($i = 0; $i -lt 20; $i++) {
     Start-Sleep -Milliseconds 150
     if ((Try-Focus $title $true) -eq 0) { break }

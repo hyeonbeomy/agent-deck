@@ -1,13 +1,13 @@
 {
 	"Name": "Agent Deck",
-	"Version": "0.3.2.0",
+	"Version": "0.4.0.0",
 	"Author": "HyeonBeom Yi",
 	"Actions": [
 		{
 			"Name": "Agent Session",
 			"UUID": "com.hbyi.agentdeck.slot",
 			"Icon": "imgs/actions/slot/icon",
-			"Tooltip": "Shows one Claude Code / Codex session as an animated mascot (working, sleeping, done, waiting). Press to jump to its window.",
+			"Tooltip": "Shows one Claude Code / Codex / agy session as an animated mascot (working, sleeping, done, waiting). Press to jump to its window.",
 			"PropertyInspectorPath": "ui/session-slot.html",
 			"Controllers": [
 				"Keypad"
@@ -79,12 +79,60 @@
 					"ShowTitle": false
 				}
 			]
+		},
+		{
+			"Name": "Codex Here",
+			"UUID": "com.hbyi.agentdeck.codexhere",
+			"Icon": "imgs/actions/codexhere/icon",
+			"Tooltip": "Opens a Windows Terminal window with WSL in the focused Explorer folder and starts codex.",
+			"PropertyInspectorPath": "ui/agent-here.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/codexhere/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "agy Here",
+			"UUID": "com.hbyi.agentdeck.agyhere",
+			"Icon": "imgs/actions/agyhere/icon",
+			"Tooltip": "Opens a Windows Terminal window with WSL in the focused Explorer folder and starts agy (Antigravity CLI).",
+			"PropertyInspectorPath": "ui/agent-here.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/agyhere/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "WSL Here",
+			"UUID": "com.hbyi.agentdeck.wslhere",
+			"Icon": "imgs/actions/wslhere/icon",
+			"Tooltip": "Opens a Windows Terminal window with a WSL shell in the focused Explorer folder.",
+			"PropertyInspectorPath": "ui/wsl-here.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/wslhere/key",
+					"ShowTitle": false
+				}
+			]
 		}
 	],
 	"Category": "Agent Deck",
 	"CategoryIcon": "imgs/plugin/category-icon",
 	"CodePath": "bin/plugin.js",
-	"Description": "One key per Claude Code / Codex session: an animated Claude mascot shows what the session is doing, press to jump to its window. Plus a CPU / RAM monitor key.",
+	"Description": "One key per Claude Code / Codex / agy session: an animated mascot shows what the session is doing, press to jump to its window. Plus keys that start claude, codex, agy or a WSL shell in the focused Explorer folder, and a CPU / RAM monitor key.",
 	"Icon": "imgs/plugin/marketplace",
 	"SDKVersion": 3,
 	"Software": {
